@@ -125,6 +125,33 @@ class LocalStore {
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
+  static const _favoritePrefix = 'favorite_food:';
+
+  Future<Set<String>> favoriteFoodKeys() async {
+    final rows = await db.query(
+      'setting',
+      columns: ['key'],
+      where: 'key GLOB ?',
+      whereArgs: ['$_favoritePrefix*'],
+    );
+    return {
+      for (final row in rows)
+        (row['key'] as String).substring(_favoritePrefix.length),
+    };
+  }
+
+  Future<void> setFavoriteFood(String foodKey, bool favorite) async {
+    final key = '$_favoritePrefix$foodKey';
+    if (favorite) {
+      await db.insert('setting', {
+        'key': key,
+        'value': '1',
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    } else {
+      await db.delete('setting', where: 'key = ?', whereArgs: [key]);
+    }
+  }
+
   Future<List<FoodProduct>> products() async {
     final rows = await db.query('food_product', orderBy: 'name, brand');
     return [
@@ -239,6 +266,22 @@ class LocalStore {
     }
   }
 
+  Future<int> copyMeal(String sourceDay, String targetDay, Meal meal) {
+    if (sourceDay.compareTo(targetDay) >= 0) {
+      throw ArgumentError('The source meal must be from an earlier day.');
+    }
+    return db.transaction((tx) async {
+      await tx.execute(
+        'INSERT INTO food_diary_entry (day, meal, grams, food_snapshot) '
+        'SELECT ?, meal, grams, food_snapshot FROM food_diary_entry '
+        'WHERE day = ? AND meal = ? ORDER BY id',
+        [targetDay, sourceDay, meal.name],
+      );
+      final rows = await tx.rawQuery('SELECT changes() AS inserted');
+      return rows.single['inserted'] as int;
+    });
+  }
+
   Future<void> removeFood(int id) async {
     await db.delete('food_diary_entry', where: 'id = ?', whereArgs: [id]);
   }
@@ -332,6 +375,42 @@ class LocalStore {
       [day],
     );
     return rows.single['total'] as int;
+  }
+
+  Future<Map<String, int>> waterHistory(String first, String last) async {
+    final rows = await db.rawQuery(
+      'SELECT day, SUM(ml) AS total FROM water_entry '
+      'WHERE day BETWEEN ? AND ? GROUP BY day ORDER BY day',
+      [first, last],
+    );
+    return {for (final row in rows) row['day'] as String: row['total'] as int};
+  }
+
+  Future<int?> waterGoal() async {
+    final rows = await db.query(
+      'setting',
+      where: 'key = ?',
+      whereArgs: ['water_goal_ml'],
+    );
+    return rows.isEmpty ? null : int.tryParse(rows.single['value'] as String);
+  }
+
+  Future<void> setWaterGoal(int? milliliters) async {
+    if (milliliters == null) {
+      await db.delete(
+        'setting',
+        where: 'key = ?',
+        whereArgs: ['water_goal_ml'],
+      );
+      return;
+    }
+    if (milliliters < 1 || milliliters > 10000) {
+      throw RangeError.range(milliliters, 1, 10000, 'milliliters');
+    }
+    await db.insert('setting', {
+      'key': 'water_goal_ml',
+      'value': milliliters.toString(),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<void> addWater(String day, int milliliters) async {

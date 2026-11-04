@@ -24,6 +24,9 @@ final goalProvider = FutureProvider.family<NutritionGoal?, String>(
 final foodsProvider = FutureProvider<List<FoodProduct>>(
   (ref) => ref.watch(storeProvider).products(),
 );
+final favoriteFoodProvider = FutureProvider.autoDispose<Set<String>>(
+  (ref) => ref.watch(storeProvider).favoriteFoodKeys(),
+);
 final diaryProvider = FutureProvider.family<List<DiaryEntry>, String>(
   (ref, day) => ref.watch(storeProvider).diary(day),
 );
@@ -36,6 +39,14 @@ final measurementsProvider = FutureProvider<List<BodyMeasurement>>(
 final waterProvider = FutureProvider.family<int, String>(
   (ref, day) => ref.watch(storeProvider).waterFor(day),
 );
+
+final waterGoalProvider = FutureProvider<int?>(
+  (ref) => ref.watch(storeProvider).waterGoal(),
+);
+final waterHistoryProvider = FutureProvider.autoDispose
+    .family<Map<String, int>, (String, String)>(
+      (ref, range) => ref.watch(storeProvider).waterHistory(range.$1, range.$2),
+    );
 
 final recipesProvider = FutureProvider<List<Recipe>>(
   (ref) => ref.watch(storeProvider).recipes(),

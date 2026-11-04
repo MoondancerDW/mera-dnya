@@ -295,4 +295,129 @@ void main() {
     await store.clear();
     expect(await store.productsByBarcode(code), isEmpty);
   });
+
+  test('shopping ignores lots expiring before a planned meal and allocates the earliest expiry first', () async {
+    const friday = '2026-11-06';
+    const sunday = '2026-11-08';
+    final food = demonstrationFoods.first;
+    final recipe = Recipe(
+      name: 'Овсянка',
+      category: 'Завтрак',
+      instructions: '',
+      minutes: 5,
+      servings: 1,
+      yieldGrams: 100 * precision,
+      ingredients: [(food: food, grams: 100 * precision)],
+    );
+    final weekend = MenuItem(
+      1,
+      sunday,
+      Meal.breakfast,
+      recipe,
+      100 * precision,
+      false,
+    );
+    final expiresFriday = PantryItem(1, food, 100 * precision, friday, 'Шкаф');
+    final shelfStable = PantryItem(2, food, 100 * precision, null, 'Шкаф');
+
+    final sundayNeeds = shoppingNeeds([weekend], [expiresFriday], day);
+    expect(sundayNeeds[foodKey(food)]!.grams, 100 * precision);
+
+    // Incoming data need not be sorted. A lot remains usable on its expiry day.
+    final early = MenuItem(
+      2,
+      friday,
+      Meal.breakfast,
+      recipe,
+      100 * precision,
+      false,
+    );
+    expect(
+      shoppingNeeds([weekend, early], [shelfStable, expiresFriday], day),
+      isEmpty,
+    );
+  });
+
+  test(
+    'copying a past meal appends snapshots without rewriting either day',
+    () async {
+      final food = FoodProduct(
+        name: 'Домашний хлеб',
+        per100g: {Nutrient.energy: 250 * precision},
+      );
+      final id = await store.saveFood(food);
+      final original = (await store.products()).singleWhere((f) => f.id == id);
+      await store.logFood(prior, Meal.breakfast, original, 42 * precision);
+      await store.logFood(
+        prior,
+        Meal.lunch,
+        demonstrationFoods.first,
+        50 * precision,
+      );
+      await store.logFood(
+        day,
+        Meal.breakfast,
+        demonstrationFoods[1],
+        100 * precision,
+      );
+      await store.saveFood(
+        FoodProduct(
+          id: id,
+          name: 'Обновлённый хлеб',
+          per100g: {Nutrient.energy: 300 * precision},
+        ),
+      );
+
+      expect(await store.copyMeal(prior, day, Meal.breakfast), 1);
+      expect(await store.copyMeal(prior, day, Meal.dinner), 0);
+      expect(
+        () => store.copyMeal(day, day, Meal.breakfast),
+        throwsArgumentError,
+      );
+      final target = await store.diary(day);
+      expect(target.map((row) => row.food.name), [
+        demonstrationFoods[1].name,
+        'Домашний хлеб',
+      ]);
+      expect(target.last.nutrients[Nutrient.energy], 105 * precision);
+      expect(target.last.meal, Meal.breakfast);
+      expect(await store.diary(prior), hasLength(2));
+    },
+  );
+
+  test(
+    'water history groups recorded days and the optional goal persists',
+    () async {
+      expect(await store.waterGoal(), isNull);
+      await store.setWaterGoal(1800);
+      await store.addWater(prior, 250);
+      await store.addWater(prior, 150);
+      await store.addWater(later, 500);
+      await store.db.close();
+      store = await LocalStore.open(factory: factory, path: path);
+      expect(await store.waterGoal(), 1800);
+      expect(await store.waterHistory(prior, later), {prior: 400, later: 500});
+      await store.undoWater(prior);
+      expect(await store.waterHistory(prior, day), {prior: 250});
+      await store.setWaterGoal(null);
+      expect(await store.waterGoal(), isNull);
+      expect(await store.waterFor(prior), 250);
+    },
+  );
+
+  test('favorite foods survive reopen and can be removed without deleting products', () async {
+    final food = demonstrationFoods.first;
+    final key = foodKey(food);
+    await store.setFavoriteFood(key, true);
+    await store.setFavoriteFood(key, true);
+    await store.db.close();
+    store = await LocalStore.open(factory: factory, path: path);
+    expect(await store.favoriteFoodKeys(), {key});
+    await store.setFavoriteFood(key, false);
+    expect(await store.favoriteFoodKeys(), isEmpty);
+    expect(
+      (await store.products()).any((item) => foodKey(item) == key),
+      isTrue,
+    );
+  });
 }

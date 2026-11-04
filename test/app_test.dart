@@ -17,7 +17,8 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final today = dayKey(DateTime.now());
+    final now = DateTime.now();
+    final today = dayKey(now);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -40,9 +41,26 @@ void main() {
             ],
           ),
           waterProvider.overrideWith((ref, day) async => 0),
+          waterGoalProvider.overrideWith((ref) async => null),
           recipesProvider.overrideWith((ref) async => []),
           menuProvider.overrideWith((ref, week) async => []),
-          weightsProvider.overrideWith((ref) async => []),
+          weightsProvider.overrideWith(
+            (ref) async => [
+              WeightEntry(1, now, 70 * precision),
+              WeightEntry(2, shiftDay(now, -12), 76 * precision),
+            ],
+          ),
+          measurementsProvider.overrideWith(
+            (ref) async => [
+              BodyMeasurement(
+                1,
+                dayKey(shiftDay(now, -12)),
+                'Талия',
+                85 * precision,
+                '',
+              ),
+            ],
+          ),
         ],
         child: const MeraApp(),
       ),
@@ -62,6 +80,18 @@ void main() {
       await tester.tap(find.widgetWithText(NavigationDestination, label));
       await tester.pumpAndSettle();
       expect(find.text(control), findsOneWidget);
+      if (label == 'Прогресс') {
+        expect(find.text('76 кг'), findsOneWidget);
+        await tester.tap(find.widgetWithText(ChoiceChip, '7 дней'));
+        await tester.pumpAndSettle();
+        expect(find.text('76 кг'), findsNothing);
+        await tester.tap(find.text('Замеры'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('За выбранный период в этой зоне замеров нет.'),
+          findsOneWidget,
+        );
+      }
     }
     expect(tester.takeException(), isNull);
   });

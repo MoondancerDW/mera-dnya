@@ -173,10 +173,13 @@ class ProfilePage extends ConsumerWidget {
                     ref.invalidate(profileProvider);
                     ref.invalidate(goalProvider);
                     ref.invalidate(foodsProvider);
+                    ref.invalidate(favoriteFoodProvider);
                     ref.invalidate(diaryProvider);
                     ref.invalidate(weightsProvider);
                     ref.invalidate(measurementsProvider);
                     ref.invalidate(waterProvider);
+                    ref.invalidate(waterGoalProvider);
+                    ref.invalidate(waterHistoryProvider);
                     ref.invalidate(recipesProvider);
                     ref.invalidate(pantryProvider);
                     ref.invalidate(menuProvider);

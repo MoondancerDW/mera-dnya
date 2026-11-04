@@ -86,31 +86,51 @@ Map<String, Ingredient> shoppingNeeds(
   List<PantryItem> pantry,
   String today,
 ) {
-  final available = <String, int>{};
-  for (final item in pantry) {
-    if (item.expiry != null && item.expiry!.compareTo(today) < 0) continue;
-    available.update(
-      foodKey(item.food),
-      (sum) => sum + item.grams,
-      ifAbsent: () => item.grams,
-    );
+  // Use the earliest-expiring suitable lot first so stock with a longer
+  // shelf life remains available for the later meals.
+  final lots = pantry.toList()
+    ..sort((a, b) {
+      final left = a.expiry;
+      final right = b.expiry;
+      if (left == null) return right == null ? 0 : 1;
+      if (right == null) return -1;
+      return left.compareTo(right);
+    });
+  final stock = <String, List<({String? expiry, int grams})>>{};
+  for (final item in lots) {
+    (stock[foodKey(item.food)] ??= []).add((
+      expiry: item.expiry,
+      grams: item.grams,
+    ));
   }
-  final needs = <String, Ingredient>{};
-  for (final item in menu.where((item) => !item.logged)) {
+  final planned = menu.where((item) => !item.logged).toList()
+    ..sort((a, b) => a.day.compareTo(b.day));
+  final missing = <String, Ingredient>{};
+  for (final item in planned) {
+    final useOn = item.day.compareTo(today) < 0 ? today : item.day;
     for (final ingredient in item.recipe.scaledIngredients(item.grams)) {
-      needs.update(
-        foodKey(ingredient.food),
-        (old) => (food: old.food, grams: old.grams + ingredient.grams),
-        ifAbsent: () => ingredient,
-      );
+      final key = foodKey(ingredient.food);
+      var needed = ingredient.grams;
+      final available = stock[key];
+      if (available != null) {
+        for (var i = 0; i < available.length && needed > 0; i++) {
+          final lot = available[i];
+          if (lot.grams == 0 || (lot.expiry?.compareTo(useOn) ?? 0) < 0) {
+            continue;
+          }
+          final used = math.min(needed, lot.grams);
+          available[i] = (expiry: lot.expiry, grams: lot.grams - used);
+          needed -= used;
+        }
+      }
+      if (needed > 0) {
+        missing.update(
+          key,
+          (old) => (food: old.food, grams: old.grams + needed),
+          ifAbsent: () => (food: ingredient.food, grams: needed),
+        );
+      }
     }
   }
-  return {
-    for (final item in needs.entries)
-      if (item.value.grams > (available[item.key] ?? 0))
-        item.key: (
-          food: item.value.food,
-          grams: math.max(0, item.value.grams - (available[item.key] ?? 0)),
-        ),
-  };
+  return missing;
 }

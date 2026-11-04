@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../domain/barcode.dart';
+import '../domain/kitchen.dart';
 import '../domain/nutrition.dart';
 import '../domain/records.dart';
 import '../state.dart';
@@ -69,6 +70,7 @@ class _FoodPicker extends ConsumerStatefulWidget {
 
 class _FoodPickerState extends ConsumerState<_FoodPicker> {
   String query = '';
+  bool favoritesOnly = false;
 
   @override
   void initState() {
@@ -136,6 +138,14 @@ class _FoodPickerState extends ConsumerState<_FoodPicker> {
     if (mounted) Navigator.pop(context, product);
   }
 
+  Future<void> toggleFavorite(String key, bool favorite) async {
+    final store = ref.read(storeProvider);
+    if (await persist(context, () => store.setFavoriteFood(key, favorite)) &&
+        mounted) {
+      ref.invalidate(favoriteFoodProvider);
+    }
+  }
+
   String _normalize(String value) => value.toLowerCase().replaceAll('ё', 'е');
 
   @override
@@ -143,6 +153,8 @@ class _FoodPickerState extends ConsumerState<_FoodPicker> {
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final height = MediaQuery.sizeOf(context).height - keyboard;
     final foods = ref.watch(foodsProvider);
+    final favorites = ref.watch(favoriteFoodProvider);
+    final favoriteKeys = favorites.value ?? const <String>{};
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.fromLTRB(16, 0, 16, keyboard),
@@ -188,6 +200,17 @@ class _FoodPickerState extends ConsumerState<_FoodPicker> {
                         ),
                       ],
                     ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: FilterChip(
+                        label: const Text('Избранное'),
+                        selected: favoritesOnly,
+                        avatar: const Icon(Icons.star_outline, size: 18),
+                        onSelected: favorites.hasValue
+                            ? (value) => setState(() => favoritesOnly = value)
+                            : null,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -199,33 +222,42 @@ class _FoodPickerState extends ConsumerState<_FoodPicker> {
                   child: Text('Не удалось прочитать локальный каталог.'),
                 ),
                 data: (items) {
-                  final matching = items
-                      .where(
-                        (food) =>
-                            _normalize('${food.name} ${food.brand}')
-                                .contains(_normalize(query)) ||
-                            (query.isNotEmpty &&
-                                (food.barcode?.contains(query) ?? false)),
-                      )
-                      .toList();
-                  // Keep stable order within each group.
-                  final sorted = [
-                    ...matching.where(
-                      (item) => item.source != FoodSource.demonstration,
-                    ),
-                    ...matching.where(
-                      (item) => item.source == FoodSource.demonstration,
-                    ),
-                  ];
+                  final search = _normalize(query);
+                  final starred = <FoodProduct>[];
+                  final others = <FoodProduct>[];
+                  final demo = <FoodProduct>[];
+                  for (final food in items) {
+                    if (!_normalize('${food.name} ${food.brand}')
+                            .contains(search) &&
+                        (query.isEmpty ||
+                            !(food.barcode?.contains(query) ?? false))) {
+                      continue;
+                    }
+                    if (favoriteKeys.contains(foodKey(food))) {
+                      starred.add(food);
+                    } else if (!favoritesOnly) {
+                      (food.source == FoodSource.demonstration ? demo : others)
+                          .add(food);
+                    }
+                  }
+                  final sorted = [...starred, ...others, ...demo];
                   if (sorted.isEmpty) {
-                    return const SliverToBoxAdapter(
-                      child: Center(child: Text('Продукты не найдены')),
+                    return SliverToBoxAdapter(
+                      child: Center(
+                        child: Text(
+                          favoritesOnly && query.isEmpty
+                              ? 'В избранном пока нет продуктов.'
+                              : 'Продукты не найдены',
+                        ),
+                      ),
                     );
                   }
                   return SliverList.builder(
                     itemCount: sorted.length,
                     itemBuilder: (context, index) {
                       final food = sorted[index];
+                      final key = foodKey(food);
+                      final isFavorite = favoriteKeys.contains(key);
                       return ListTile(
                         title: Text(food.name),
                         subtitle: Text(
@@ -235,15 +267,29 @@ class _FoodPickerState extends ConsumerState<_FoodPicker> {
                           ].join(' · '),
                         ),
                         onTap: () => Navigator.pop(context, food),
-                        trailing:
-                            food.source == FoodSource.personal ||
-                                food.source == FoodSource.label
-                            ? IconButton(
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (food.source == FoodSource.personal ||
+                                food.source == FoodSource.label)
+                              IconButton(
                                 tooltip: 'Изменить карточку',
                                 onPressed: () => edit(food),
                                 icon: const Icon(Icons.edit_outlined),
-                              )
-                            : const Icon(Icons.chevron_right),
+                              ),
+                            IconButton(
+                              tooltip: isFavorite
+                                  ? 'Убрать из избранного · ${food.name}'
+                                  : 'В избранное · ${food.name}',
+                              onPressed: favorites.hasValue
+                                  ? () => toggleFavorite(key, !isFavorite)
+                                  : null,
+                              icon: Icon(
+                                isFavorite ? Icons.star : Icons.star_border,
+                              ),
+                            ),
+                          ],
+                        ),
                       );
                     },
                   );

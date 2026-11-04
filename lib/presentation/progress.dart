@@ -26,6 +26,22 @@ const _zones = [
   'Икра · правая',
 ];
 
+enum _ProgressPeriod {
+  day('День', 1),
+  week('7 дней', 7),
+  month('30 дней', 30),
+  quarter('90 дней', 90),
+  year('365 дней', 365),
+  all('Всё время', null);
+
+  const _ProgressPeriod(this.label, this.days);
+  final String label;
+  final int? days;
+
+  DateTime? firstDay(DateTime now) =>
+      days == null ? null : shiftDay(now, 1 - days!);
+}
+
 class ProgressPage extends ConsumerStatefulWidget {
   const ProgressPage({super.key});
   @override
@@ -35,6 +51,7 @@ class ProgressPage extends ConsumerStatefulWidget {
 class _ProgressPageState extends ConsumerState<ProgressPage> {
   bool body = false;
   String zone = _zones.first;
+  _ProgressPeriod period = _ProgressPeriod.all;
 
   @override
   Widget build(BuildContext context) => PageBody(
@@ -63,6 +80,19 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
         icon: const Icon(Icons.add),
         label: Text(body ? 'Записать замеры' : 'Записать вес'),
       ),
+      const SectionTitle('Период'),
+      Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        children: [
+          for (final option in _ProgressPeriod.values)
+            ChoiceChip(
+              label: Text(option.label),
+              selected: period == option,
+              onSelected: (_) => setState(() => period = option),
+            ),
+        ],
+      ),
       SectionTitle(body ? 'Изменения по зонам' : 'Динамика веса'),
       body
           ? asyncContent(ref.watch(measurementsProvider), _body)
@@ -78,7 +108,15 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     }
     final zones = {...records.map((r) => r.zone)}.toList()..sort();
     final selected = zones.contains(zone) ? zone : zones.first;
-    final filtered = records.where((r) => r.zone == selected).toList();
+    final first = period.firstDay(DateTime.now());
+    final firstKey = first == null ? null : dayKey(first);
+    final filtered = records
+        .where(
+          (r) =>
+              r.zone == selected &&
+              (firstKey == null || r.day.compareTo(firstKey) >= 0),
+        )
+        .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -93,11 +131,17 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
           onChanged: (value) => setState(() => zone = value!),
         ),
         const SizedBox(height: 8),
-        _Trend([
-          for (final r in filtered.reversed)
-            (DateTime.parse(r.day), r.centimeters),
-        ], 'см'),
-        const SectionTitle('История'),
+        if (filtered.isEmpty)
+          const Panel(
+            child: Text('За выбранный период в этой зоне замеров нет.'),
+          )
+        else ...[
+          _Trend([
+            for (final r in filtered.reversed)
+              (DateTime.parse(r.day), r.centimeters),
+          ], 'см'),
+          const SectionTitle('История'),
+        ],
         for (var i = 0; i < filtered.length; i++)
           ListTile(
             title: Text('${quantity(filtered[i].centimeters)} см'),
@@ -129,7 +173,11 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     final start = records.last.weight;
     final current = records.first.weight;
     final now = DateTime.now();
-    final recent = DateTime(now.year, now.month, now.day - 6);
+    final recent = shiftDay(now, -6);
+    final first = period.firstDay(now);
+    final filtered = first == null
+        ? records
+        : records.where((r) => !r.at.isBefore(first)).toList();
     final grouped = <String, List<int>>{};
     for (final item in records.where(
       (r) => !r.at.isBefore(recent) && !r.at.isAfter(now),
@@ -158,9 +206,13 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
           ),
         ),
         const SizedBox(height: 8),
-        _Trend([for (final r in records.reversed) (r.at, r.weight)], 'кг'),
-        const SectionTitle('История'),
-        for (final r in records)
+        if (filtered.isEmpty)
+          const Panel(child: Text('За выбранный период записей веса нет.'))
+        else ...[
+          _Trend([for (final r in filtered.reversed) (r.at, r.weight)], 'кг'),
+          const SectionTitle('История'),
+        ],
+        for (final r in filtered)
           ListTile(
             title: Text('${quantity(r.weight)} кг'),
             subtitle: Text(DateFormat('dd.MM.yyyy · HH:mm').format(r.at)),

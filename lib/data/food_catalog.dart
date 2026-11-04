@@ -142,7 +142,7 @@ class FoodCatalog {
         final request = await client.getUrl(uri);
         request.headers.set(
           HttpHeaders.userAgentHeader,
-          'MeraDnya/0.2.0 (Android; app.meradnya.mera_dnya)',
+          'MeraDnya/0.3.0 (Android; app.meradnya.mera_dnya)',
         );
         request.headers.set(HttpHeaders.acceptHeader, 'application/json');
         final response = await request.close();

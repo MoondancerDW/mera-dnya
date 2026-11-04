@@ -15,6 +15,10 @@ enum Meal {
 String dayKey(DateTime date) =>
     '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 
+/// Uses calendar arithmetic, which also works on days with DST transitions.
+DateTime shiftDay(DateTime day, int days) =>
+    DateTime(day.year, day.month, day.day + days);
+
 class DiaryEntry {
   const DiaryEntry({
     required this.id,

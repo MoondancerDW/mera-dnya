@@ -7,7 +7,9 @@ import '../domain/nutrition.dart';
 import '../domain/records.dart';
 import '../state.dart';
 import 'foods.dart';
+import 'meal_copy.dart';
 import 'ui.dart';
+import 'water.dart';
 
 class TodayPage extends ConsumerStatefulWidget {
   const TodayPage({super.key});
@@ -19,8 +21,43 @@ class _TodayPageState extends ConsumerState<TodayPage> {
   DateTime date = DateUtils.dateOnly(DateTime.now());
 
   void shift(int days) => setState(() {
-    date = DateTime(date.year, date.month, date.day + days);
+    date = shiftDay(date, days);
   });
+
+  bool _copyingMeal = false;
+
+  Future<void> _copyMeal(DateTime target) async {
+    if (_copyingMeal) return;
+    setState(() => _copyingMeal = true);
+    try {
+      final selection = await pickMealToCopy(context, target);
+      if (selection == null || !mounted) return;
+      final store = ref.read(storeProvider);
+      final targetDay = dayKey(target);
+      var inserted = 0;
+      if (await persist(context, () async {
+            inserted = await store.copyMeal(
+              selection.sourceDay,
+              targetDay,
+              selection.meal,
+            );
+          }) &&
+          mounted) {
+        ref.invalidate(diaryProvider(targetDay));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              inserted > 0
+                  ? 'Скопировано записей — $inserted.'
+                  : 'Приём пищи пуст.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _copyingMeal = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -30,7 +67,6 @@ class _TodayPageState extends ConsumerState<TodayPage> {
     final profile = ref.watch(profileProvider);
     final goal = ref.watch(goalProvider(key)).value;
     final theme = Theme.of(context);
-    final store = ref.watch(storeProvider);
     return PageBody(
       children: [
         PageHeading(
@@ -130,7 +166,16 @@ class _TodayPageState extends ConsumerState<TodayPage> {
                   ],
                 ),
               ),
-              const SectionTitle('Приёмы пищи'),
+              SectionTitle(
+                'Приёмы пищи',
+                trailing: IconButton(
+                  onPressed: _copyingMeal || !date.isAfter(DateTime(1900))
+                      ? null
+                      : () => _copyMeal(date),
+                  tooltip: 'Копировать приём пищи',
+                  icon: const Icon(Icons.content_copy_outlined),
+                ),
+              ),
               if (entries.isEmpty)
                 const Panel(child: Text('Записей за этот день пока нет.')),
               for (final meal in Meal.values)
@@ -183,49 +228,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
           );
         }),
         const SectionTitle('Вода'),
-        asyncContent(
-          ref.watch(waterProvider(key)),
-          (total) => Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('$total мл', style: theme.textTheme.titleLarge),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final ml in [150, 250, 500])
-                      ActionChip(
-                        avatar: const Icon(Icons.water_drop_outlined, size: 16),
-                        label: Text('+$ml'),
-                        onPressed: () async {
-                          if (await persist(
-                            context,
-                            () => store.addWater(key, ml),
-                          )) {
-                            ref.invalidate(waterProvider(key));
-                          }
-                        },
-                      ),
-                    if (total > 0)
-                      ActionChip(
-                        label: const Text('Отменить'),
-                        onPressed: () async {
-                          if (await persist(
-                            context,
-                            () => store.undoWater(key),
-                          )) {
-                            ref.invalidate(waterProvider(key));
-                          }
-                        },
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
+        WaterSection(date),
       ],
     );
   }
