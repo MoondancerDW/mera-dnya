@@ -1,21 +1,26 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../domain/barcode.dart';
 import '../domain/nutrition.dart';
 import '../domain/records.dart';
 import '../state.dart';
+import 'catalog.dart';
 import 'ui.dart';
 
-Future<FoodProduct?> pickFood(BuildContext context) =>
-    showForm<FoodProduct>(context, (_) => const _FoodPicker());
+Future<FoodProduct?> pickFood(BuildContext context, {bool scan = false}) =>
+    showForm<FoodProduct>(context, (_) => _FoodPicker(openScanner: scan));
 
 Future<void> addFood(
   BuildContext context,
   WidgetRef ref,
   String day, {
   Meal? meal,
+  bool scan = false,
 }) async {
-  final food = await pickFood(context);
+  final food = await pickFood(context, scan: scan);
   if (food == null || !context.mounted) return;
   await _savePortion(context, ref, day, food, meal: meal);
 }
@@ -55,7 +60,9 @@ Future<void> _savePortion(
 }
 
 class _FoodPicker extends ConsumerStatefulWidget {
-  const _FoodPicker();
+  const _FoodPicker({required this.openScanner});
+  final bool openScanner;
+
   @override
   ConsumerState<_FoodPicker> createState() => _FoodPickerState();
 }
@@ -63,18 +70,29 @@ class _FoodPicker extends ConsumerStatefulWidget {
 class _FoodPickerState extends ConsumerState<_FoodPicker> {
   String query = '';
 
-  Future<void> edit(FoodProduct? food) async {
+  @override
+  void initState() {
+    super.initState();
+    if (widget.openScanner) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(barcode(openCamera: true));
+      });
+    }
+  }
+
+  Future<void> edit(FoodProduct? food, {String? initialBarcode}) async {
     final result = await showForm<FoodProduct>(
       context,
-      (_) => _FoodEditor(food),
+      (_) => _FoodEditor(food, initialBarcode: initialBarcode),
     );
     if (result == null || !mounted) return;
     late int id;
     if (await persist(context, () async {
       id = await ref.read(storeProvider).saveFood(result);
     })) {
+      if (!mounted) return;
       ref.invalidate(foodsProvider);
-      if (mounted && food == null) {
+      if (food == null) {
         Navigator.pop(
           context,
           FoodProduct(
@@ -82,6 +100,7 @@ class _FoodPickerState extends ConsumerState<_FoodPicker> {
             name: result.name,
             brand: result.brand,
             source: result.source,
+            barcode: result.barcode,
             carbohydrateBasis: result.carbohydrateBasis,
             per100g: result.per100g,
           ),
@@ -90,71 +109,123 @@ class _FoodPickerState extends ConsumerState<_FoodPicker> {
     }
   }
 
+  Future<void> online() async {
+    final found = await pickOnlineFood(context, query);
+    if (found != null && mounted) await accept(found);
+  }
+
+  Future<void> barcode({bool openCamera = false}) async {
+    final result = await pickBarcodeFood(context, openCamera: openCamera);
+    if (result == null || !mounted) return;
+    if (result.food case final product?) {
+      await accept(product);
+    } else {
+      await edit(null, initialBarcode: result.manualBarcode);
+    }
+  }
+
+  Future<void> accept(FoodProduct product) async {
+    if (product.source.isExternal) {
+      final store = ref.read(storeProvider);
+      if (!await persist(context, () => store.saveExternalFood(product))) {
+        return;
+      }
+      if (!mounted) return;
+      ref.invalidate(foodsProvider);
+    }
+    if (mounted) Navigator.pop(context, product);
+  }
+
   String _normalize(String value) => value.toLowerCase().replaceAll('ё', 'е');
 
   @override
   Widget build(BuildContext context) {
-    final height =
-        MediaQuery.sizeOf(context).height -
-        MediaQuery.viewInsetsOf(context).bottom;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final height = MediaQuery.sizeOf(context).height - keyboard;
+    final foods = ref.watch(foodsProvider);
     return SafeArea(
       child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          0,
-          16,
-          MediaQuery.viewInsetsOf(context).bottom,
-        ),
+        padding: EdgeInsets.fromLTRB(16, 0, 16, keyboard),
         child: SizedBox(
-          height: height * .72,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Выберите продукт',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.search),
-                  hintText: 'Название или бренд',
+          height: height * .78,
+          child: CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Выберите продукт',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      decoration: const InputDecoration(
+                        prefixIcon: Icon(Icons.search),
+                        hintText: 'Название или бренд',
+                      ),
+                      onChanged: (value) =>
+                          setState(() => query = value.trim()),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: () => edit(null),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Создать свой продукт'),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        TextButton.icon(
+                          onPressed: online,
+                          icon: const Icon(Icons.travel_explore),
+                          label: const Text('Онлайн-поиск'),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => barcode(),
+                          icon: const Icon(Icons.qr_code_scanner),
+                          label: const Text('Штрихкод'),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                onChanged: (value) =>
-                    setState(() => query = _normalize(value.trim())),
               ),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: () => edit(null),
-                icon: const Icon(Icons.add),
-                label: const Text('Создать свой продукт'),
-              ),
-              Expanded(
-                child: asyncContent(ref.watch(foodsProvider), (foods) {
-                  final matching =
-                      foods
-                          .where(
-                            (food) =>
-                                _normalize('${food.name} ${food.brand}')
-                                    .contains(query),
-                          )
-                          .toList()
-                        ..sort(
-                          (a, b) =>
-                              (a.source == FoodSource.demonstration ? 1 : 0)
-                                  .compareTo(
-                                    b.source == FoodSource.demonstration
-                                        ? 1
-                                        : 0,
-                                  ),
-                        );
-                  if (matching.isEmpty) {
-                    return const Center(child: Text('Продукты не найдены'));
+              foods.when(
+                loading: () => const SliverToBoxAdapter(
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+                error: (_, _) => const SliverToBoxAdapter(
+                  child: Text('Не удалось прочитать локальный каталог.'),
+                ),
+                data: (items) {
+                  final matching = items
+                      .where(
+                        (food) =>
+                            _normalize('${food.name} ${food.brand}')
+                                .contains(_normalize(query)) ||
+                            (query.isNotEmpty &&
+                                (food.barcode?.contains(query) ?? false)),
+                      )
+                      .toList();
+                  // Keep stable order within each group.
+                  final sorted = [
+                    ...matching.where(
+                      (item) => item.source != FoodSource.demonstration,
+                    ),
+                    ...matching.where(
+                      (item) => item.source == FoodSource.demonstration,
+                    ),
+                  ];
+                  if (sorted.isEmpty) {
+                    return const SliverToBoxAdapter(
+                      child: Center(child: Text('Продукты не найдены')),
+                    );
                   }
-                  return ListView.builder(
-                    itemCount: matching.length,
+                  return SliverList.builder(
+                    itemCount: sorted.length,
                     itemBuilder: (context, index) {
-                      final food = matching[index];
+                      final food = sorted[index];
                       return ListTile(
                         title: Text(food.name),
                         subtitle: Text(
@@ -164,17 +235,19 @@ class _FoodPickerState extends ConsumerState<_FoodPicker> {
                           ].join(' · '),
                         ),
                         onTap: () => Navigator.pop(context, food),
-                        trailing: food.source == FoodSource.demonstration
-                            ? const Icon(Icons.chevron_right)
-                            : IconButton(
+                        trailing:
+                            food.source == FoodSource.personal ||
+                                food.source == FoodSource.label
+                            ? IconButton(
                                 tooltip: 'Изменить карточку',
                                 onPressed: () => edit(food),
                                 icon: const Icon(Icons.edit_outlined),
-                              ),
+                              )
+                            : const Icon(Icons.chevron_right),
                       );
                     },
                   );
-                }),
+                },
               ),
             ],
           ),
@@ -211,6 +284,7 @@ class _PortionEditorState extends State<_PortionEditor> {
     formKey: _key,
     children: [
       Text(widget.food.sourceLabel),
+      if (widget.food.barcode case final barcode?) Text('Штрихкод $barcode'),
       Text('Углеводы · ${widget.food.carbohydrateBasis.label.toLowerCase()}'),
       const SizedBox(height: 12),
       NumberField(grams, 'Масса порции', min: 1, max: 20000, suffix: 'г'),
@@ -256,8 +330,9 @@ class _PortionEditorState extends State<_PortionEditor> {
 }
 
 class _FoodEditor extends StatefulWidget {
-  const _FoodEditor(this.food);
+  const _FoodEditor(this.food, {this.initialBarcode});
   final FoodProduct? food;
+  final String? initialBarcode;
   @override
   State<_FoodEditor> createState() => _FoodEditorState();
 }
@@ -266,6 +341,9 @@ class _FoodEditorState extends State<_FoodEditor> {
   final _key = GlobalKey<FormState>();
   late final name = TextEditingController(text: widget.food?.name);
   late final brand = TextEditingController(text: widget.food?.brand);
+  late final barcode = TextEditingController(
+    text: widget.food?.barcode ?? widget.initialBarcode,
+  );
   late FoodSource source = widget.food?.source ?? FoodSource.personal;
   late CarbohydrateBasis basis =
       widget.food?.carbohydrateBasis ?? CarbohydrateBasis.unknown;
@@ -280,7 +358,7 @@ class _FoodEditorState extends State<_FoodEditor> {
 
   @override
   void dispose() {
-    for (final controller in [name, brand, ...amounts.values]) {
+    for (final controller in [name, brand, barcode, ...amounts.values]) {
       controller.dispose();
     }
     super.dispose();
@@ -318,6 +396,16 @@ class _FoodEditorState extends State<_FoodEditor> {
         controller: brand,
         decoration: const InputDecoration(labelText: 'Бренд'),
         maxLength: 120,
+      ),
+      TextFormField(
+        controller: barcode,
+        keyboardType: TextInputType.number,
+        maxLength: 14,
+        decoration: const InputDecoration(labelText: 'Штрихкод'),
+        validator: (text) =>
+            text != null && text.trim().isNotEmpty && parseBarcode(text) == null
+            ? 'Проверьте цифры и контрольную сумму'
+            : null,
       ),
       DropdownButtonFormField<FoodSource>(
         initialValue: source,
@@ -362,6 +450,7 @@ class _FoodEditorState extends State<_FoodEditor> {
               id: widget.food?.id,
               name: name.text.trim(),
               brand: brand.text.trim(),
+              barcode: parseBarcode(barcode.text),
               source: source,
               carbohydrateBasis: basis,
               per100g: {

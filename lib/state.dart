@@ -1,10 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'data/food_catalog.dart';
 import 'data/local_store.dart';
 import 'domain/goals.dart';
 import 'domain/kitchen.dart';
 import 'domain/nutrition.dart';
 import 'domain/records.dart';
+
+final foodCatalogProvider = Provider<FoodCatalog>((ref) => FoodCatalog());
 
 final storeProvider = Provider<LocalStore>(
   (ref) => throw StateError('SQLite is not open.'),

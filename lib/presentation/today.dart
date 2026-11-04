@@ -92,6 +92,11 @@ class _TodayPageState extends ConsumerState<TodayPage> {
                 icon: const Icon(Icons.add),
                 label: const Text('Добавить продукт'),
               ),
+              OutlinedButton.icon(
+                onPressed: () => addFood(context, ref, key, scan: true),
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('Сканировать штрихкод'),
+              ),
               const SizedBox(height: 8),
               Panel(
                 padding: EdgeInsets.zero,

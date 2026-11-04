@@ -82,7 +82,15 @@ enum Nutrient {
   final String unit;
 }
 
-enum FoodSource { personal, label, demonstration }
+enum FoodSource {
+  personal,
+  label,
+  demonstration,
+  openFoodFacts,
+  usda;
+
+  bool get isExternal => this == openFoodFacts || this == usda;
+}
 
 enum CarbohydrateBasis {
   unknown('Способ учёта не указан'),
@@ -99,6 +107,9 @@ class FoodProduct {
     required this.name,
     this.brand = '',
     this.source = FoodSource.personal,
+    this.barcode,
+    this.externalId,
+    this.retrievedAt,
     this.carbohydrateBasis = CarbohydrateBasis.unknown,
     required Map<Nutrient, int> per100g,
   }) : per100g = Map.unmodifiable(per100g);
@@ -107,6 +118,9 @@ class FoodProduct {
   final String name;
   final String brand;
   final FoodSource source;
+  final String? barcode;
+  final String? externalId;
+  final DateTime? retrievedAt;
   final CarbohydrateBasis carbohydrateBasis;
   final Map<Nutrient, int> per100g;
 
@@ -114,7 +128,25 @@ class FoodProduct {
     FoodSource.personal => 'Введено вручную',
     FoodSource.label => 'Данные с этикетки, внесённые вручную',
     FoodSource.demonstration => 'Демонстрационные значения',
+    FoodSource.openFoodFacts => 'Open Food Facts',
+    FoodSource.usda => 'USDA FoodData Central',
   };
+
+  String? get sourceUrl {
+    final key = externalId;
+    if (key == null) return null;
+    return switch (source) {
+      FoodSource.openFoodFacts => Uri.https(
+        'world.openfoodfacts.org',
+        '/product/$key',
+      ).toString(),
+      FoodSource.usda => Uri.https(
+        'fdc.nal.usda.gov',
+        '/food-details/$key/nutrients',
+      ).toString(),
+      _ => null,
+    };
+  }
 
   Map<Nutrient, int> portion(int grams) => {
     for (final entry in per100g.entries)

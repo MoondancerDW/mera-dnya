@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../domain/barcode.dart';
 import '../domain/goals.dart';
 import '../domain/kitchen.dart';
 import '../domain/nutrition.dart';
@@ -13,7 +14,7 @@ class LocalStore {
   LocalStore(this.db);
 
   final Database db;
-  static const schemaVersion = 2;
+  static const schemaVersion = 3;
 
   static Future<LocalStore> open({
     DatabaseFactory? factory,
@@ -36,9 +37,21 @@ class LocalStore {
               await db.execute(statement);
             }
           }
+          if (old < 3) {
+            await db.execute(
+              'ALTER TABLE food_product ADD COLUMN barcode_key TEXT',
+            );
+            for (final statement in _catalogSchema) {
+              await db.execute(statement);
+            }
+          }
         },
         onCreate: (db, _) async {
-          for (final statement in [..._schema, ..._kitchenSchema]) {
+          for (final statement in [
+            ..._schema,
+            ..._kitchenSchema,
+            ..._catalogSchema,
+          ]) {
             await db.execute(statement);
           }
         },
@@ -118,11 +131,56 @@ class LocalStore {
       ...demonstrationFoods,
       for (final row in rows)
         _foodFromJson(_decode(row['data']), row['id'] as int),
+      ...await _externalFoods(),
     ];
   }
 
+  Future<List<FoodProduct>> productsByBarcode(String barcode) async {
+    final key = barcodeKey(barcode);
+    final rows = await db.query(
+      'food_product',
+      where: 'barcode_key = ?',
+      whereArgs: [key],
+    );
+    return [
+      for (final row in rows)
+        _foodFromJson(_decode(row['data']), row['id'] as int),
+      ...await _externalFoods(key),
+    ];
+  }
+
+  Future<List<FoodProduct>> _externalFoods([String? key]) async {
+    final items = <FoodProduct>[];
+    for (final table in _externalTables.values) {
+      final rows = await db.query(
+        table,
+        where: key == null ? null : 'barcode_key = ?',
+        whereArgs: key == null ? null : [key],
+      );
+      items.addAll(rows.map((row) => _foodFromJson(_decode(row['data']))));
+    }
+    return items;
+  }
+
+  Future<void> saveExternalFood(FoodProduct food) async {
+    final table = _externalTables[food.source];
+    final id = food.externalId;
+    if (table == null || id == null || id.isEmpty || food.id != null) {
+      throw ArgumentError(
+        'An external food needs a source and an external ID.',
+      );
+    }
+    await db.insert(table, {
+      'external_id': id,
+      'barcode_key': _foodBarcodeKey(food),
+      'data': jsonEncode(_foodJson(food)),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
   Future<int> saveFood(FoodProduct food) async {
+    if (food.source.isExternal) throw ArgumentError('Use saveExternalFood.');
     final values = {
+      'barcode_key': _foodBarcodeKey(food),
       'name': food.name,
       'brand': food.brand,
       'data': jsonEncode(_foodJson(food)),
@@ -302,6 +360,7 @@ class LocalStore {
       'recipe',
       'pantry_item',
       'shopping_item',
+      ..._externalTables.values,
     ]) {
       await tx.delete(table);
     }
@@ -316,6 +375,9 @@ Map<String, Object?> _foodJson(FoodProduct food) => {
   'name': food.name,
   'brand': food.brand,
   'source': food.source.name,
+  'barcode': food.barcode,
+  'external_id': food.externalId,
+  'retrieved_at': food.retrievedAt?.toIso8601String(),
   'carbohydrate_basis': food.carbohydrateBasis.name,
   'per_100g': {
     for (final entry in food.per100g.entries) entry.key.name: entry.value,
@@ -329,6 +391,9 @@ FoodProduct _foodFromJson(Map<String, Object?> data, [int? id]) {
     name: data['name'] as String,
     brand: data['brand'] as String,
     source: FoodSource.values.byName(data['source'] as String),
+    barcode: data['barcode'] as String?,
+    externalId: data['external_id'] as String?,
+    retrievedAt: DateTime.tryParse(data['retrieved_at'] as String? ?? ''),
     carbohydrateBasis: CarbohydrateBasis.values.byName(
       data['carbohydrate_basis'] as String,
     ),
@@ -340,12 +405,30 @@ FoodProduct _foodFromJson(Map<String, Object?> data, [int? id]) {
   );
 }
 
+String? _foodBarcodeKey(FoodProduct food) {
+  final barcode = food.barcode;
+  return barcode == null ? null : barcodeKey(barcode);
+}
+
+const _externalTables = {
+  FoodSource.openFoodFacts: 'open_food_facts_product',
+  FoodSource.usda: 'usda_food_product',
+};
+
+final _catalogSchema = [
+  'CREATE INDEX food_product_barcode ON food_product (barcode_key)',
+  for (final table in _externalTables.values) ...[
+    'CREATE TABLE $table (external_id TEXT PRIMARY KEY NOT NULL, barcode_key TEXT, data TEXT NOT NULL)',
+    'CREATE INDEX ${table}_barcode ON $table (barcode_key)',
+  ],
+];
+
 const _schema = [
   'CREATE TABLE user_profile (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL)',
   'CREATE TABLE nutrition_goal (id INTEGER PRIMARY KEY, effective_day TEXT NOT NULL, created_at TEXT NOT NULL, data TEXT)',
   'CREATE INDEX nutrition_goal_day ON nutrition_goal (effective_day, id)',
   'CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
-  'CREATE TABLE food_product (id INTEGER PRIMARY KEY, name TEXT NOT NULL, brand TEXT NOT NULL, data TEXT NOT NULL)',
+  'CREATE TABLE food_product (id INTEGER PRIMARY KEY, name TEXT NOT NULL, brand TEXT NOT NULL, data TEXT NOT NULL, barcode_key TEXT)',
   'CREATE TABLE food_diary_entry (id INTEGER PRIMARY KEY, day TEXT NOT NULL, meal TEXT NOT NULL, grams INTEGER NOT NULL CHECK (grams > 0), food_snapshot TEXT NOT NULL)',
   'CREATE INDEX food_diary_day ON food_diary_entry (day, id)',
   'CREATE TABLE weight_entry (id INTEGER PRIMARY KEY, at TEXT NOT NULL, weight INTEGER NOT NULL CHECK (weight > 0))',

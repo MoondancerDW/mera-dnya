@@ -209,6 +209,9 @@ void main() {
         version: 1,
         onCreate: (db, _) async {
           await db.execute(
+            'CREATE TABLE food_product (id INTEGER PRIMARY KEY, name TEXT NOT NULL, brand TEXT NOT NULL, data TEXT NOT NULL)',
+          );
+          await db.execute(
             'CREATE TABLE food_diary_entry (id INTEGER PRIMARY KEY, day TEXT NOT NULL, meal TEXT NOT NULL, grams INTEGER NOT NULL, food_snapshot TEXT NOT NULL)',
           );
           await db.insert('food_diary_entry', {
@@ -249,5 +252,47 @@ void main() {
     );
     expect(result, contains('"Имя, ""бренд"""'));
     expect(result, contains('"120","","","","0"'));
+  });
+
+  test('external cards and barcodes survive reopen, while past diary keeps its snapshot', () async {
+    const code = '036000291452';
+    final retrieved = DateTime.utc(2026, 11, 4);
+    FoodProduct card(FoodSource source, int energy) => FoodProduct(
+      name: 'Карточка',
+      source: source,
+      externalId: '123',
+      barcode: code,
+      retrievedAt: retrieved,
+      per100g: {Nutrient.energy: energy * precision},
+    );
+    final off = card(FoodSource.openFoodFacts, 100);
+    await store.saveExternalFood(off);
+    await store.saveExternalFood(card(FoodSource.usda, 120));
+    await store.saveFood(
+      FoodProduct(
+        name: 'Моя этикетка',
+        barcode: code,
+        source: FoodSource.label,
+        per100g: {},
+      ),
+    );
+    await store.logFood(day, Meal.breakfast, off, 200 * precision);
+    await store.saveExternalFood(card(FoodSource.openFoodFacts, 250));
+    await store.db.close();
+    store = await LocalStore.open(factory: factory, path: path);
+    final matches = await store.productsByBarcode('0$code');
+    expect(matches.map((food) => food.source).toList(), [
+      FoodSource.label,
+      FoodSource.openFoodFacts,
+      FoodSource.usda,
+    ]);
+    expect(matches[1].retrievedAt, retrieved);
+    expect(matches[1].per100g[Nutrient.energy], 250 * precision);
+    final original = (await store.diary(day)).single;
+    expect(original.food.externalId, '123');
+    expect(original.food.barcode, code);
+    expect(original.nutrients[Nutrient.energy], 200 * precision);
+    await store.clear();
+    expect(await store.productsByBarcode(code), isEmpty);
   });
 }

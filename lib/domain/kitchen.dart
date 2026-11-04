@@ -76,6 +76,7 @@ class PantryItem {
 }
 
 String foodKey(FoodProduct food) {
+  if (food.externalId case final id?) return '${food.source.name}:$id';
   if (food.id case final id?) return 'product:$id';
   return 'name:${food.name.trim().toLowerCase()}|brand:${food.brand.trim().toLowerCase()}';
 }
