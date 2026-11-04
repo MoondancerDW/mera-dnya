@@ -1,0 +1,253 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mera_dnya/data/csv_export.dart';
+import 'package:mera_dnya/data/local_store.dart';
+import 'package:mera_dnya/domain/goals.dart';
+import 'package:mera_dnya/domain/kitchen.dart';
+import 'package:mera_dnya/domain/nutrition.dart';
+import 'package:mera_dnya/domain/records.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  sqfliteFfiInit();
+  final factory = databaseFactoryFfi;
+  late Directory temp;
+  late LocalStore store;
+  late String path;
+  const day = '2026-11-04';
+  const prior = '2026-11-03';
+  const later = '2026-11-05';
+
+  setUp(() async {
+    temp = await Directory.systemTemp.createTemp('mera_test_');
+    path = '${temp.path}/test.sqlite';
+    store = await LocalStore.open(factory: factory, path: path);
+  });
+
+  tearDown(() async {
+    if (store.db.isOpen) await store.db.close();
+    await temp.delete(recursive: true);
+  });
+
+  test('diary survives database reopen and product changes preserve past nutrition', () async {
+    final product = FoodProduct(
+      name: 'Мой хлеб',
+      source: FoodSource.label,
+      per100g: {
+        Nutrient.energy: 100 * precision,
+        Nutrient.protein: 5 * precision,
+      },
+    );
+    final id = await store.saveFood(product);
+    final saved = (await store.products()).singleWhere((f) => f.id == id);
+    await store.logFood(day, Meal.breakfast, saved, 50 * precision);
+    await store.saveFood(
+      FoodProduct(
+        id: id,
+        name: 'Изменённый хлеб',
+        per100g: {Nutrient.energy: 200 * precision, Nutrient.fiber: 0},
+      ),
+    );
+    await store.db.close();
+    store = await LocalStore.open(factory: factory, path: path);
+    final entry = (await store.diary(day)).single;
+    expect(entry.food.name, 'Мой хлеб');
+    expect(entry.food.source, FoodSource.label);
+    expect(entry.nutrients[Nutrient.energy], 50 * precision);
+    expect(entry.nutrients[Nutrient.fiber], isNull);
+    await store.logFood(
+      day,
+      Meal.lunch,
+      entry.food,
+      75 * precision,
+      id: entry.id,
+    );
+    expect((await store.diary(day)).single.meal, Meal.lunch);
+    await store.removeFood(entry.id);
+    expect(await store.diary(day), isEmpty);
+  });
+
+  test('goal revisions resolve by date without rewriting prior days', () async {
+    const old = NutritionGoal(
+      energy: 1800 * precision,
+      protein: 0,
+      fat: 0,
+      carb: 0,
+      manual: true,
+    );
+    const next = NutritionGoal(
+      energy: 2000 * precision,
+      protein: 0,
+      fat: 0,
+      carb: 0,
+      manual: true,
+    );
+    await store.saveGoal(old, prior);
+    await store.saveGoal(next, day);
+    expect((await store.goalFor(prior))!.energy, old.energy);
+    expect((await store.goalFor(day))!.energy, next.energy);
+    expect((await store.goalFor(later))!.energy, next.energy);
+  });
+
+  test(
+    'weight accepts multiple same-day entries and updates one row',
+    () async {
+      await store.saveWeight(DateTime(2026, 11, 4, 8), 70000000);
+      await store.saveWeight(DateTime(2026, 11, 4, 19), 71000000);
+      final entries = await store.weights();
+      expect(entries.map((e) => e.weight), [71000000, 70000000]);
+      await store.saveWeight(entries.first.at, 70500000, id: entries.first.id);
+      expect((await store.weights()).map((e) => e.weight), [
+        70500000,
+        70000000,
+      ]);
+      await store.removeWeight(entries.first.id);
+      expect((await store.weights()).single.weight, 70000000);
+    },
+  );
+
+  test(
+    'measurements are stored as distinct zones and edited independently',
+    () async {
+      await store.saveMeasurements(day, {
+        'Талия': 80000000,
+        'Икра · левая': 36000000,
+      }, 'утро');
+      final records = await store.measurements();
+      expect(records.map((r) => r.zone).toSet(), {'Талия', 'Икра · левая'});
+      final waist = records.singleWhere((r) => r.zone == 'Талия');
+      await store.updateMeasurement(waist.id, later, 80500000, 'вечер');
+      expect((await store.measurements()).first.note, 'вечер');
+      expect((await store.measurements()).first.centimeters, 80500000);
+    },
+  );
+
+  test('moving a recipe changes the plan only; recording it is atomic and idempotent', () async {
+    final recipe = (await store.recipes()).first;
+    await store.saveMenuItem(
+      recipe,
+      prior,
+      Meal.breakfast,
+      recipe.servingGrams,
+    );
+    final item = (await store.menu(prior, day)).single;
+    await store.saveMenuItem(
+      recipe,
+      day,
+      Meal.lunch,
+      235 * precision,
+      id: item.id,
+    );
+    expect(await store.menu(prior, prior), isEmpty);
+    expect(await store.diary(day), isEmpty);
+    final moved = (await store.menu(day, later)).single;
+    expect(moved.grams, 235 * precision);
+    expect(moved.meal, Meal.lunch);
+    await Future.wait([store.logMenuItem(moved), store.logMenuItem(moved)]);
+    expect(await store.diary(day), hasLength(recipe.ingredients.length));
+    expect((await store.menu(day, day)).single.logged, isTrue);
+  });
+
+  test(
+    'shopping combines portions, subtracts stock and ignores expired stock',
+    () async {
+      final recipe = (await store.recipes()).first;
+      final oats = recipe.ingredients.first.food;
+      await store.saveMenuItem(recipe, day, Meal.breakfast, recipe.yieldGrams);
+      await store.saveMenuItem(
+        recipe,
+        later,
+        Meal.breakfast,
+        recipe.yieldGrams,
+      );
+      await store.savePantry(oats, 15 * precision, later, 'Шкаф');
+      await store.savePantry(oats, 100 * precision, prior, 'Шкаф');
+      final needs = shoppingNeeds(
+        await store.menu(day, later),
+        await store.pantry(),
+        day,
+      );
+      expect(needs[foodKey(oats)]!.grams, 95 * precision);
+      expect(needs.values, hasLength(2));
+      await store.setPurchased(day, foodKey(oats), true);
+      expect(await store.purchased(day), {foodKey(oats)});
+    },
+  );
+
+  test('erasing the local data clears personal records while preserving built-in examples', () async {
+    await store.logFood(
+      day,
+      Meal.lunch,
+      demonstrationFoods.first,
+      50 * precision,
+    );
+    await store.saveWeight(DateTime(2026, 11, 4), 70000000);
+    await store.savePantry(
+      demonstrationFoods.first,
+      25 * precision,
+      null,
+      'Шкаф',
+    );
+    await store.setDarkTheme(true);
+    await store.addWater(day, 250);
+    await store.clear();
+    expect(await store.diary(day), isEmpty);
+    expect(await store.weights(), isEmpty);
+    expect(await store.pantry(), isEmpty);
+    expect(await store.darkTheme(), isFalse);
+    expect(await store.waterFor(day), 0);
+    expect(await store.products(), isNotEmpty);
+  });
+
+  test('version one upgrades in place and preserves the diary', () async {
+    await store.db.close();
+    await factory.deleteDatabase(path);
+    final old = await factory.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 1,
+        onCreate: (db, _) async {
+          await db.execute(
+            'CREATE TABLE food_diary_entry (id INTEGER PRIMARY KEY, day TEXT NOT NULL, meal TEXT NOT NULL, grams INTEGER NOT NULL, food_snapshot TEXT NOT NULL)',
+          );
+          await db.insert('food_diary_entry', {
+            'day': day,
+            'meal': Meal.breakfast.name,
+            'grams': 150 * precision,
+            'food_snapshot': '{"name":"Тест","brand":"","source":"personal","carbohydrate_basis":"unknown","per_100g":{"energy":100000000}}',
+          });
+        },
+      ),
+    );
+    await old.close();
+    store = await LocalStore.open(factory: factory, path: path);
+    expect(await store.db.getVersion(), LocalStore.schemaVersion);
+    expect(
+      (await store.diary(day)).single.nutrients[Nutrient.energy],
+      150 * precision,
+    );
+    expect(await store.menu(day, day), isEmpty);
+  });
+
+  test('CSV protects text cells and retains the difference between zero and missing', () async {
+    final food = FoodProduct(
+      name: '=2+2',
+      brand: 'Имя, "бренд"',
+      per100g: {Nutrient.energy: 120 * precision, Nutrient.fiber: 0},
+    );
+    await store.logFood(prior, Meal.breakfast, food, 100 * precision);
+    final result = await makeCsv(store, CsvReport.diary);
+    expect(result.startsWith('\uFEFF'), isTrue);
+    expect(
+      result,
+      contains(
+        '"'
+        "'"
+        '=2+2"',
+      ),
+    );
+    expect(result, contains('"Имя, ""бренд"""'));
+    expect(result, contains('"120","","","","0"'));
+  });
+}
